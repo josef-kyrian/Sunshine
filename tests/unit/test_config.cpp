@@ -124,3 +124,67 @@ TEST_F(ConfigPersistenceTest, SelectsAllDriversOnlyForLicensedUsersWithoutAPrefe
   EXPECT_FALSE(config::select_all_gamepad_drivers_if_licensed(true));
   EXPECT_EQ(file_handler::read_file(config_file().string().c_str()), "gamepad_driver = all\n");
 }
+
+/**
+ * @brief Restore global settings after applying configuration text.
+ */
+class PipeWireConfigTest: public testing::Test {
+protected:
+  /**
+   * @brief Start with the default PipeWire policies.
+   */
+  void SetUp() override {
+    config::video.pipewire_capture_framerate = "auto";
+    config::video.pipewire_buffer_type = "auto";
+  }
+
+  /**
+   * @brief Restore all configuration state affected by the parser.
+   */
+  void TearDown() override {
+    config::video = original_video;
+    config::audio = original_audio;
+    config::stream = original_stream;
+    config::nvhttp = original_nvhttp;
+    config::input = original_input;
+    config::sunshine = original_sunshine;
+    config::modified_config_settings = original_modified_config_settings;
+  }
+
+  config::video_t original_video {config::video};  ///< Original video configuration.
+  config::audio_t original_audio {config::audio};  ///< Original audio configuration.
+  config::stream_t original_stream {config::stream};  ///< Original stream configuration.
+  config::nvhttp_t original_nvhttp {config::nvhttp};  ///< Original HTTP configuration.
+  config::input_t original_input {config::input};  ///< Original input configuration.
+  config::sunshine_t original_sunshine {config::sunshine};  ///< Original core configuration.
+  decltype(config::modified_config_settings) original_modified_config_settings {config::modified_config_settings};  ///< Original modified settings.
+};
+
+TEST_F(PipeWireConfigTest, AcceptsAllSupportedOptions) {
+  config::apply_config_for_test("pipewire_capture_framerate = fixed\npipewire_buffer_type = dmabuf\n");
+  EXPECT_EQ(config::video.pipewire_capture_framerate, "fixed");
+  EXPECT_EQ(config::video.pipewire_buffer_type, "dmabuf");
+
+  config::apply_config_for_test("pipewire_capture_framerate = variable\npipewire_buffer_type = memory\n");
+  EXPECT_EQ(config::video.pipewire_capture_framerate, "variable");
+  EXPECT_EQ(config::video.pipewire_buffer_type, "memory");
+
+  config::apply_config_for_test("pipewire_capture_framerate = auto\npipewire_buffer_type = auto\n");
+  EXPECT_EQ(config::video.pipewire_capture_framerate, "auto");
+  EXPECT_EQ(config::video.pipewire_buffer_type, "auto");
+}
+
+TEST_F(PipeWireConfigTest, MissingOrInvalidOptionsPreserveCurrentValues) {
+  config::apply_config_for_test("");
+  EXPECT_EQ(config::video.pipewire_capture_framerate, "auto");
+  EXPECT_EQ(config::video.pipewire_buffer_type, "auto");
+
+  config::apply_config_for_test("pipewire_capture_framerate = invalid\npipewire_buffer_type = invalid\n");
+  EXPECT_EQ(config::video.pipewire_capture_framerate, "auto");
+  EXPECT_EQ(config::video.pipewire_buffer_type, "auto");
+
+  config::apply_config_for_test("pipewire_capture_framerate = fixed\npipewire_buffer_type = dmabuf\n");
+  config::apply_config_for_test("pipewire_capture_framerate = invalid\npipewire_buffer_type = invalid\n");
+  EXPECT_EQ(config::video.pipewire_capture_framerate, "fixed");
+  EXPECT_EQ(config::video.pipewire_buffer_type, "dmabuf");
+}

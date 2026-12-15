@@ -2255,6 +2255,24 @@ pipewire_capture_framerate = fixed
 
 @note{Applies to PipeWire-based capture on supported platforms only. The compositor must support the requested mode.}
 
+### pipewire_buffer_type
+
+Select the capture buffer type offered during PipeWire negotiation. This applies to KWin and XDG Portal capture.
+
+| Value | Description |
+|-------|-------------|
+| auto | Default. Use automatic GPU and encoder detection and allow memory-buffer fallback. |
+| dmabuf | Offer DMA-BUF formats only, bypassing the Intel/NVIDIA hybrid GPU heuristic. The encoder, EGL formats and compositor must support DMA-BUF. Negotiation fails if DMA-BUF is unavailable. |
+| memory | Offer system-memory buffers only. This is incompatible with the Vulkan encoder's DMA-BUF capture path. |
+
+Example:
+
+@code{}
+pipewire_buffer_type = dmabuf
+@endcode
+
+@note{DMA-BUF negotiation is not a guarantee of zero-copy encoding. The receiving GPU must be able to import the actual buffers.}
+
 ### encoder
 
 <table>

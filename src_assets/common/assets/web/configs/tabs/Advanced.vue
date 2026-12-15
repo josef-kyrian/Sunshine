@@ -97,6 +97,17 @@ const config = ref(props.config)
       <div class="form-text">{{ $t('config.pipewire_capture_framerate_desc') }}</div>
     </div>
 
+    <!-- PipeWire buffer type -->
+    <div class="mb-3" v-if="(platform === 'linux' || platform === 'freebsd') && ['', 'kwin', 'portal'].includes(config.capture)">
+      <label for="pipewire_buffer_type" class="form-label">{{ $t('config.pipewire_buffer_type') }}</label>
+      <select id="pipewire_buffer_type" class="form-select" v-model="config.pipewire_buffer_type">
+        <option value="auto">{{ $t('_common.autodetect') }}</option>
+        <option value="dmabuf">{{ $t('config.pipewire_buffer_type_dmabuf') }}</option>
+        <option value="memory">{{ $t('config.pipewire_buffer_type_memory') }}</option>
+      </select>
+      <div class="form-text">{{ $t('config.pipewire_buffer_type_desc') }}</div>
+    </div>
+
     <!-- Encoder -->
     <div class="mb-3">
       <label for="encoder" class="form-label">{{ $t('config.encoder') }}</label>

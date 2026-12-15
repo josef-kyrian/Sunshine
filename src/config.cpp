@@ -778,6 +778,7 @@ namespace config {
 
     {},  // capture
     "auto"s,  // pipewire_capture_framerate
+    "auto"s,  // pipewire_buffer_type
     {},  // encoder
     {},  // adapter_name
     {},  // output_name
@@ -1697,6 +1698,7 @@ namespace config {
 
     string_f(vars, "capture", video.capture);
     string_restricted_f(vars, "pipewire_capture_framerate", video.pipewire_capture_framerate, {"auto"sv, "fixed"sv, "variable"sv});
+    string_restricted_f(vars, "pipewire_buffer_type", video.pipewire_buffer_type, {"auto"sv, "dmabuf"sv, "memory"sv});
     string_f(vars, "encoder", video.encoder);
     string_f(vars, "adapter_name", video.adapter_name);
     string_f(vars, "output_name", video.output_name);

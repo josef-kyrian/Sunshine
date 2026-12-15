@@ -135,6 +135,7 @@ namespace config {
 
     std::string capture;  ///< Capture backend name selected by configuration.
     std::string pipewire_capture_framerate;  ///< PipeWire capture rate policy: auto, fixed, or variable.
+    std::string pipewire_buffer_type;  ///< PipeWire buffer policy: auto, dmabuf, or memory.
     std::string encoder;  ///< Encoder backend name selected by configuration.
     std::string adapter_name;  ///< Display adapter name selected in configuration.
     std::string output_name;  ///< Display output name selected in configuration.

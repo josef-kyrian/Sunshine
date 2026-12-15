@@ -81,6 +81,7 @@ namespace pipewire {
   struct shared_state_t {
     std::atomic<int> negotiated_width {0};  ///< Width negotiated with PipeWire for the stream.
     std::atomic<int> negotiated_height {0};  ///< Height negotiated with PipeWire for the stream.
+    std::atomic<uint32_t> negotiated_buffer_types {0};  ///< Buffer-type bitmask selected during format negotiation.
     std::atomic<int> color_primaries {0};  ///< PipeWire color-primaries metadata for the stream.
     std::atomic<int> transfer_function {0};  ///< PipeWire transfer-function metadata for the stream.
     std::atomic<bool> stream_dead {false};  ///< Whether the PipeWire stream has been destroyed.
@@ -306,16 +307,15 @@ namespace pipewire {
     /**
      * @brief Create the PipeWire stream if it is not already active.
      *
-     * @param mem_type Mem type.
      * @param width Frame or display width in pixels.
      * @param height Frame or display height in pixels.
      * @param target_framerate Target framerate expressed as AVRational.
      * @param dmabuf_infos Dmabuf infos.
      * @param n_dmabuf_infos N dmabuf infos.
-     * @param display_is_nvidia Display is nvidia.
+     * @param buffer_offer Buffer types permitted by the capture configuration.
      * @return 0 when the PipeWire stream is configured; nonzero on negotiation failure.
      */
-    int ensure_stream(const platf::mem_type_e mem_type, const uint32_t width, const uint32_t height, const AVRational target_framerate, const struct dmabuf_format_info_t *dmabuf_infos, const int n_dmabuf_infos, const bool display_is_nvidia) {
+    int ensure_stream(const uint32_t width, const uint32_t height, const AVRational target_framerate, const struct dmabuf_format_info_t *dmabuf_infos, const int n_dmabuf_infos, pipewire_capture_policy::buffer_offer_t buffer_offer) {
       pw_thread_loop_lock(loop);
       int result = 0;
       if (!stream_data.stream) {
@@ -337,14 +337,8 @@ namespace pipewire {
         int n_params = 0;
         std::array<const struct spa_pod *, MAX_PARAMS> params;
 
-        // Add preferred parameters for DMA-BUF with modifiers
-        // Use DMA-BUF for VAAPI, or for CUDA when the display GPU is NVIDIA (pure NVIDIA system).
-        // On hybrid GPU systems (Intel+NVIDIA), DMA-BUFs come from the Intel GPU and cannot
-        // be imported into CUDA, so we fall back to memory buffers in that case.
-        bool use_dmabuf = n_dmabuf_infos > 0 && (mem_type == platf::mem_type_e::vaapi ||
-                                                 mem_type == platf::mem_type_e::vulkan ||
-                                                 (mem_type == platf::mem_type_e::cuda && display_is_nvidia));
-        if (use_dmabuf) {
+        // Offer DMA-BUF formats first when permitted by the selected capture policy.
+        if (buffer_offer.dmabuf) {
           for (int i = 0; i < n_dmabuf_infos; i++) {
             auto format_param = build_format_parameter(&pod_builder, width, height, target_framerate, dmabuf_infos[i].format, dmabuf_infos[i].modifiers, dmabuf_infos[i].n_modifiers);
             params[n_params] = format_param;
@@ -352,11 +346,14 @@ namespace pipewire {
           }
         }
 
-        // Add fallback for memptr
-        for (const auto &fmt : format_map) {
-          auto format_param = build_format_parameter(&pod_builder, width, height, target_framerate, fmt.pw_format, nullptr, 0);
-          params[n_params] = format_param;
-          n_params++;
+        // Only offer memory buffers if the policy permits them. Forced DMA-BUF must
+        // not silently negotiate a memory buffer that the GPU converter cannot import.
+        if (buffer_offer.memory) {
+          for (const auto &fmt : format_map) {
+            auto format_param = build_format_parameter(&pod_builder, width, height, target_framerate, fmt.pw_format, nullptr, 0);
+            params[n_params] = format_param;
+            n_params++;
+          }
         }
 
         // Connection via pipewire object serial if it is supported and the serial is valid (lower 32-bits != SPA_ID_INVALID, see also PW_KEY_OBJECT_SERIAL docs)
@@ -747,6 +744,9 @@ namespace pipewire {
       n_params++;
 
       pw_stream_update_params(d->stream, params.data(), n_params);
+      if (d->shared) {
+        d->shared->negotiated_buffer_types.store(buffer_types);
+      }
     }
 
     constexpr static const struct pw_stream_events stream_events = {
@@ -877,9 +877,26 @@ namespace pipewire {
       this->target_framerate = fps;
       mem_type = hwdevice_type;
 
-      if (get_dmabuf_modifiers() < 0) {
+      const auto &configured_buffer_type = ::config::video.pipewire_buffer_type;
+      if (configured_buffer_type != "memory" && get_dmabuf_modifiers() < 0) {
         return -1;
       }
+
+      const bool encoder_supports_dmabuf = mem_type == platf::mem_type_e::cuda ||
+                                           mem_type == platf::mem_type_e::vaapi ||
+                                           mem_type == platf::mem_type_e::vulkan;
+      const bool automatic_dmabuf_allowed = mem_type != platf::mem_type_e::cuda || display_is_nvidia;
+      buffer_offer = pipewire_capture_policy::select_buffer_offer(configured_buffer_type, encoder_supports_dmabuf, automatic_dmabuf_allowed, n_dmabuf_infos > 0);
+      if (!buffer_offer.dmabuf && !buffer_offer.memory) {
+        BOOST_LOG(error) << "[pipewire] Forced DMA-BUF unavailable: the selected encoder or EGL DMA-BUF formats do not support it."sv;
+        return -1;
+      }
+      if (configured_buffer_type == "memory" && mem_type == platf::mem_type_e::vulkan) {
+        BOOST_LOG(error) << "[pipewire] The Vulkan encoder requires the DMA-BUF capture path."sv;
+        return -1;
+      }
+      BOOST_LOG(info) << "[pipewire] Capture buffer policy: "sv << configured_buffer_type
+                      << " (offering DMA-BUF: "sv << buffer_offer.dmabuf << ", memory: "sv << buffer_offer.memory << ")"sv;
 
       int pipewire_fd = -1;
       auto pipewire_node = PW_ID_ANY;  // Default for invalid stream from pipewire docs
@@ -900,6 +917,7 @@ namespace pipewire {
         shared_state->stream_dead.store(false);
         shared_state->negotiated_width.store(0);
         shared_state->negotiated_height.store(0);
+        shared_state->negotiated_buffer_types.store(0);
         shared_state->color_primaries.store(0);
         shared_state->transfer_function.store(0);
       }
@@ -910,7 +928,7 @@ namespace pipewire {
       }
 
       // Start PipeWire now so format negotiation can proceed before capture start
-      if (pipewire.ensure_stream(mem_type, width, height, target_framerate, dmabuf_infos.data(), n_dmabuf_infos, display_is_nvidia) < 0) {
+      if (pipewire.ensure_stream(width, height, target_framerate, dmabuf_infos.data(), n_dmabuf_infos, buffer_offer) < 0) {
         BOOST_LOG(error) << "[pipewire] Failed to ensure pipewire stream. pipewire_t::init() failed.";
         return -1;
       }
@@ -922,12 +940,27 @@ namespace pipewire {
       while (timeout_ms > 0) {
         negotiated_w = shared_state->negotiated_width.load();
         negotiated_h = shared_state->negotiated_height.load();
-        if (negotiated_w > 0 && negotiated_h > 0) {
+        if (negotiated_w > 0 && negotiated_h > 0 && shared_state->negotiated_buffer_types.load() != 0) {
+          break;
+        }
+        if (shared_state->stream_dead.load()) {
           break;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
         timeout_ms -= 10;
       }
+      const uint32_t negotiated_buffer_types = shared_state->negotiated_buffer_types.load();
+      if (configured_buffer_type == "dmabuf" && (negotiated_buffer_types & (1U << SPA_DATA_DmaBuf)) == 0) {
+        BOOST_LOG(error) << "[pipewire] Forced DMA-BUF negotiation did not complete successfully."sv;
+        return -1;
+      }
+      if (configured_buffer_type == "memory" && (negotiated_buffer_types & (1U << SPA_DATA_DmaBuf)) != 0) {
+        BOOST_LOG(error) << "[pipewire] Unexpected DMA-BUF negotiation in memory-only mode."sv;
+        return -1;
+      }
+      // On an automatic negotiation timeout preserve the existing encoder-selection behavior.
+      use_dmabuf_converter = negotiated_buffer_types == 0 ? buffer_offer.dmabuf : (negotiated_buffer_types & (1U << SPA_DATA_DmaBuf)) != 0;
+
       // Set width and height to the values negotiated by pipewire
       if (negotiated_w > 0 && negotiated_h > 0 && (negotiated_w != width || negotiated_h != height)) {
         width = negotiated_w;
@@ -1022,7 +1055,7 @@ namespace pipewire {
     platf::capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) override {
       auto next_frame = std::chrono::steady_clock::now();
 
-      if (pipewire.ensure_stream(mem_type, width, height, target_framerate, dmabuf_infos.data(), n_dmabuf_infos, display_is_nvidia) < 0) {
+      if (pipewire.ensure_stream(width, height, target_framerate, dmabuf_infos.data(), n_dmabuf_infos, buffer_offer) < 0) {
         BOOST_LOG(error) << "[pipewire] Failed to ensure pipewire stream. capture() failed with error.";
         return platf::capture_e::error;
       }
@@ -1091,24 +1124,23 @@ namespace pipewire {
     std::unique_ptr<platf::avcodec_encode_device_t> make_avcodec_encode_device(platf::pix_fmt_e pix_fmt) override {
 #ifdef SUNSHINE_BUILD_VAAPI
       if (mem_type == platf::mem_type_e::vaapi) {
-        return va::make_avcodec_encode_device(width, height, n_dmabuf_infos > 0);
+        return va::make_avcodec_encode_device(width, height, use_dmabuf_converter);
       }
 #endif
 
 #ifdef SUNSHINE_BUILD_VULKAN
-      if (mem_type == platf::mem_type_e::vulkan && n_dmabuf_infos > 0) {
+      if (mem_type == platf::mem_type_e::vulkan && use_dmabuf_converter) {
         return vk::make_avcodec_encode_device_vram(width, height, 0, 0);
       }
 #endif
 
 #ifdef SUNSHINE_BUILD_CUDA
       if (mem_type == platf::mem_type_e::cuda) {
-        if (display_is_nvidia && n_dmabuf_infos > 0) {
-          // Display GPU is NVIDIA - can use DMA-BUF directly
+        if (use_dmabuf_converter) {
+          // The negotiated GPU buffers use the EGL-to-CUDA conversion path.
           return cuda::make_avcodec_gl_encode_device(width, height, 0, 0);
         } else {
-          // Hybrid system (Intel display + NVIDIA encode) - use memory buffer path
-          // DMA-BUFs from Intel GPU cannot be imported into CUDA
+          // Memory buffers use the CUDA system-memory upload path.
           return cuda::make_avcodec_encode_device(width, height, false);
         }
       }
@@ -1344,7 +1376,9 @@ namespace pipewire {
 
         EGLint num_modifiers = 0;
         std::array<EGLuint64KHR, MAX_DMABUF_MODIFIERS> mods = {0};
-        eglQueryDmaBufModifiersEXT(egl_display, fmt.fourcc, MAX_DMABUF_MODIFIERS, mods.data(), nullptr, &num_modifiers);
+        if (!eglQueryDmaBufModifiersEXT(egl_display, fmt.fourcc, MAX_DMABUF_MODIFIERS, mods.data(), nullptr, &num_modifiers) || num_modifiers <= 0) {
+          continue;
+        }
 
         if (num_modifiers > MAX_DMABUF_MODIFIERS) {
           BOOST_LOG(warning) << "[pipewire] Some DMA-BUF modifiers are being ignored"sv;
@@ -1372,29 +1406,32 @@ namespace pipewire {
       // On hybrid systems, the wayland compositor typically runs on Intel,
       // so DMA-BUFs from portal will come from Intel and cannot be imported into CUDA.
       // Check if Intel GPU exists - if so, assume hybrid system and disable CUDA DMA-BUF.
-      bool has_intel_gpu = std::ifstream("/sys/class/drm/card0/device/vendor").good() ||
-                           std::ifstream("/sys/class/drm/card1/device/vendor").good();
-      if (has_intel_gpu) {
-        // Read vendor IDs to check for Intel (0x8086)
-        auto check_intel = [](const std::string &path) {
-          if (std::ifstream f(path); f.good()) {
-            std::string vendor;
-            f >> vendor;
-            return vendor == "0x8086";
-          }
-          return false;
-        };
-        bool intel_present = check_intel("/sys/class/drm/card0/device/vendor") ||
-                             check_intel("/sys/class/drm/card1/device/vendor");
-        if (intel_present) {
-          BOOST_LOG(info) << "[pipewire] Hybrid GPU system detected (Intel + discrete) - CUDA will use memory buffers"sv;
-          display_is_nvidia = false;
-        } else {
-          // No Intel GPU found, check if NVIDIA is present
-          const char *vendor = eglQueryString(egl_display.get(), EGL_VENDOR);
-          if (vendor && std::string_view(vendor).contains("NVIDIA")) {
-            BOOST_LOG(info) << "[pipewire] Pure NVIDIA system - DMA-BUF will be enabled for CUDA"sv;
-            display_is_nvidia = true;
+      // Explicit DMA-BUF bypasses this heuristic; its actual negotiation still has to succeed.
+      if (::config::video.pipewire_buffer_type == "auto") {
+        bool has_intel_gpu = std::ifstream("/sys/class/drm/card0/device/vendor").good() ||
+                             std::ifstream("/sys/class/drm/card1/device/vendor").good();
+        if (has_intel_gpu) {
+          // Read vendor IDs to check for Intel (0x8086)
+          auto check_intel = [](const std::string &path) {
+            if (std::ifstream f(path); f.good()) {
+              std::string vendor;
+              f >> vendor;
+              return vendor == "0x8086";
+            }
+            return false;
+          };
+          bool intel_present = check_intel("/sys/class/drm/card0/device/vendor") ||
+                               check_intel("/sys/class/drm/card1/device/vendor");
+          if (intel_present) {
+            BOOST_LOG(info) << "[pipewire] Hybrid GPU system detected (Intel + discrete) - CUDA will use memory buffers"sv;
+            display_is_nvidia = false;
+          } else {
+            // No Intel GPU found, check if NVIDIA is present
+            const char *vendor = eglQueryString(egl_display.get(), EGL_VENDOR);
+            if (vendor && std::string_view(vendor).contains("NVIDIA")) {
+              BOOST_LOG(info) << "[pipewire] Pure NVIDIA system - DMA-BUF will be enabled for CUDA"sv;
+              display_is_nvidia = true;
+            }
           }
         }
       }
@@ -1408,9 +1445,11 @@ namespace pipewire {
 
     platf::mem_type_e mem_type;
     wl::display_t wl_display;
-    std::array<struct dmabuf_format_info_t, MAX_DMABUF_FORMATS> dmabuf_infos;
-    int n_dmabuf_infos;
+    std::array<struct dmabuf_format_info_t, MAX_DMABUF_FORMATS> dmabuf_infos {};
+    int n_dmabuf_infos = 0;
     bool display_is_nvidia = false;  // Track if display GPU is NVIDIA
+    pipewire_capture_policy::buffer_offer_t buffer_offer {false, true};  ///< Formats offered to the compositor.
+    bool use_dmabuf_converter = false;  ///< Whether the encoder consumes DMA-BUF instead of memory frames.
     std::chrono::nanoseconds delay;
     std::optional<std::uint64_t> last_pts {};
     std::optional<std::uint64_t> last_seq {};
