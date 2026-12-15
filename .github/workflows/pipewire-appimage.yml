@@ -1,0 +1,154 @@
+---
+name: PipeWire AppImage (x86_64)
+permissions:
+  contents: read
+
+on:
+  push:
+    branches:
+      - pipewire-capture-options
+  workflow_dispatch:
+
+concurrency:
+  group: pipewire-appimage-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    env:
+      APP_ID: dev.lizardbyte.app.Sunshine
+      M_ARCH: x86_64
+      VERSION: '2026.914.233613'
+    steps:
+      - name: More space
+        uses: LizardByte/actions/actions/more_space@39c468549cfb87ccb917e5e5342e18abc926dc48  # v2026.909.30231
+        with:
+          analyze-space-savings: true
+          clean-all: true
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Setup Dependencies Linux
+        timeout-minutes: 5
+        run: |
+          # create the artifacts directory
+          mkdir -p artifacts
+
+          # allow libfuse2 for appimage on 22.04+
+          sudo add-apt-repository universe
+
+          sudo apt-get install -y \
+            libdrm-dev \
+            libfuse2 \
+            libgl-dev \
+            libwayland-dev \
+            libx11-xcb-dev \
+            libxcb-dri3-dev \
+            libxfixes-dev \
+            libxtst-dev
+
+      - name: Build latest libva
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        timeout-minutes: 5
+        run: |
+          gh release download --archive=tar.gz --repo=intel/libva
+          tar xzf libva-*.tar.gz && rm libva-*.tar.gz
+          cd libva-*
+          ./autogen.sh --prefix=/usr --libdir="/usr/lib/${M_ARCH}-linux-gnu" \
+            --enable-drm \
+            --enable-x11 \
+            --enable-glx \
+            --enable-wayland \
+            --without-legacy
+          make -j "$(nproc)"
+          sudo make install
+          cd .. && rm -rf libva-*
+
+      - name: Build Linux
+        env:
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+          BUILD_VERSION: ${{ env.VERSION }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          chmod +x ./scripts/linux_build.sh
+          echo "::add-matcher::.github/matchers/gcc.json"
+          ./scripts/linux_build.sh \
+            --publisher-name="${GITHUB_REPOSITORY_OWNER}" \
+            --publisher-website="https://github.com/${GITHUB_REPOSITORY}" \
+            --publisher-issue-url="https://github.com/${GITHUB_REPOSITORY}/issues" \
+            --skip-cleanup \
+            --skip-package \
+            --ubuntu-test-repo --appimage-build
+          echo "::remove-matcher owner=gcc::"
+
+      - name: Package Linux - AppImage
+        working-directory: build
+        run: |
+          # install sunshine to the DESTDIR
+          DESTDIR=AppDir ninja install
+          test -f AppDir/usr/share/sunshine/udev/rules.d/60-sunshine.rules
+          grep -Fq 'IMPORT{parent}="HID_*"' \
+            AppDir/usr/share/sunshine/udev/rules.d/60-sunshine.rules
+          grep -Fq 'ENV{HID_PHYS}=="libvirtualhid/uhid/*"' \
+            AppDir/usr/share/sunshine/udev/rules.d/60-sunshine.rules
+
+          # custom AppRun file
+          cp -f ../packaging/linux/AppImage/AppRun ./AppDir/
+          chmod +x ./AppDir/AppRun
+
+          # variables
+          DESKTOP_FILE="${DESKTOP_FILE:-${APP_ID}.desktop}"
+          ICON_FILE="${ICON_FILE:-sunshine.png}"
+          LINUXDEPLOY_GH="https://github.com/linuxdeploy/linuxdeploy"
+
+          # AppImage
+          # https://docs.appimage.org/packaging-guide/index.html
+          url="${LINUXDEPLOY_GH}/releases/download/continuous/linuxdeploy-${M_ARCH}.AppImage"
+          wget --max-redirect=1 -q "$url"  # NOSONAR(githubactions:S6506): GitHub release needs one redirect.
+          chmod +x "linuxdeploy-${M_ARCH}.AppImage"
+
+          # https://github.com/linuxdeploy/linuxdeploy-plugin-qt
+          url="${LINUXDEPLOY_GH}-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-${M_ARCH}.AppImage"
+          wget --max-redirect=1 -q "$url"  # NOSONAR(githubactions:S6506): GitHub release needs one redirect.
+          chmod +x "linuxdeploy-plugin-qt-${M_ARCH}.AppImage"
+          export QMAKE=/usr/lib/qt6/bin/qmake
+          export EXTRA_QT_MODULES="svg;"
+          "$QMAKE" -query QT_INSTALL_PLUGINS
+
+          "./linuxdeploy-${M_ARCH}.AppImage" \
+            --appdir ./AppDir \
+            --plugin qt \
+            --executable ./sunshine \
+            --icon-file "../$ICON_FILE" \
+            --desktop-file "./$DESKTOP_FILE" \
+            --output appimage
+
+          # print original name of AppImage file
+          echo "AppImage file: $(ls Sunshine*.AppImage)"
+
+          # move
+          mv Sunshine*.AppImage "../artifacts/Sunshine_${VERSION}_${M_ARCH}.AppImage"
+
+          # permissions
+          chmod +x "../artifacts/Sunshine_${VERSION}_${M_ARCH}.AppImage"
+
+      - name: Upload AppImage
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: sunshine-pipewire-x86_64
+          path: artifacts/Sunshine_*.AppImage
+          if-no-files-found: error
+
+      - name: Setup virtual desktop
+        uses: LizardByte/actions/actions/virtual_desktop@39c468549cfb87ccb917e5e5342e18abc926dc48  # v2026.909.30231
+
+      - name: Run PipeWire configuration and policy tests
+        working-directory: build/tests
+        run: ./test_sunshine --gtest_color=yes --gtest_filter='PipeWireCapturePolicy.*:PipeWireConfigTest.*'
