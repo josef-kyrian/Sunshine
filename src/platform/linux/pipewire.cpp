@@ -17,6 +17,8 @@
 // local includes
 #include "cuda.h"
 #include "graphics.h"
+#include "pipewire_capture_policy.h"
+#include "src/config.h"
 #include "src/main.h"
 #include "src/platform/common.h"
 #include "src/video.h"
@@ -852,8 +854,17 @@ namespace pipewire {
       // Summary: KWin 5.5-6.6 have excellent (variable) pacing. KWin 6.7 has poor desktop animation pacing (variable) but good game pacing.
       //          KWin 6.8+ will have good overall (fixed) pacing if #525619 can be resolved, otherwise we will update docs advising to disable VSync in games.
       // Also negotiate variable rate for all other compositors. Mutter's variable rate pacing is superior.
-      const static std::vector<int> kwin_version = get_running_kwin_version();
-      const static bool negotiate_variable_rate = kwin_version.empty() || (kwin_version[0] == 5 || (kwin_version[0] == 6 && (kwin_version[1] < 7 || (kwin_version[1] == 7 && kwin_version[2] < 80))));
+      const auto &configured_framerate = ::config::video.pipewire_capture_framerate;
+      bool negotiate_variable_rate;
+      if (configured_framerate == "auto") {
+        const static std::vector<int> kwin_version = get_running_kwin_version();
+        negotiate_variable_rate = pipewire_capture_policy::request_variable_framerate(configured_framerate, kwin_version);
+      } else {
+        // Explicit choices must not depend on the result of a compositor version query.
+        negotiate_variable_rate = pipewire_capture_policy::request_variable_framerate(configured_framerate, {});
+      }
+      BOOST_LOG(info) << "[pipewire] Capture frame rate policy: "sv << configured_framerate
+                      << " (requesting "sv << (negotiate_variable_rate ? "variable" : "fixed") << ")"sv;
 
       const AVRational fps = (negotiate_variable_rate ? AVRational {0, 1} : ::video::framerate_to_rational(config));
       if (fps.den != 1) {

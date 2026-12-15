@@ -777,6 +777,7 @@ namespace config {
     },
 
     {},  // capture
+    "auto"s,  // pipewire_capture_framerate
     {},  // encoder
     {},  // adapter_name
     {},  // output_name
@@ -1695,6 +1696,7 @@ namespace config {
     int_f(vars, "vk_rc_mode", video.vk.rc_mode);
 
     string_f(vars, "capture", video.capture);
+    string_restricted_f(vars, "pipewire_capture_framerate", video.pipewire_capture_framerate, {"auto"sv, "fixed"sv, "variable"sv});
     string_f(vars, "encoder", video.encoder);
     string_f(vars, "adapter_name", video.adapter_name);
     string_f(vars, "output_name", video.output_name);

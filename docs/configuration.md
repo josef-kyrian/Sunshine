@@ -2236,6 +2236,25 @@ supported on the current platform.
     </tr>
 </table>
 
+### pipewire_capture_framerate
+
+Select how Sunshine requests the capture frame rate from PipeWire. This applies to KWin and XDG Portal capture,
+not to the video stream's advertised frame rate.
+
+| Value | Description |
+|-------|-------------|
+| auto | Default. Use the existing compositor version heuristic. |
+| fixed | Request the client's target frame rate instead of using the KWin version heuristic. |
+| variable | Request variable-rate capture; Sunshine handles frame pacing as required. |
+
+Example:
+
+@code{}
+pipewire_capture_framerate = fixed
+@endcode
+
+@note{Applies to PipeWire-based capture on supported platforms only. The compositor must support the requested mode.}
+
 ### encoder
 
 <table>

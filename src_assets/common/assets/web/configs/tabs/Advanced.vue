@@ -86,6 +86,17 @@ const config = ref(props.config)
       <div class="form-text">{{ $t('config.capture_desc') }}</div>
     </div>
 
+    <!-- PipeWire capture frame rate -->
+    <div class="mb-3" v-if="(platform === 'linux' || platform === 'freebsd') && ['', 'kwin', 'portal'].includes(config.capture)">
+      <label for="pipewire_capture_framerate" class="form-label">{{ $t('config.pipewire_capture_framerate') }}</label>
+      <select id="pipewire_capture_framerate" class="form-select" v-model="config.pipewire_capture_framerate">
+        <option value="auto">{{ $t('_common.autodetect') }}</option>
+        <option value="fixed">{{ $t('config.pipewire_capture_framerate_fixed') }}</option>
+        <option value="variable">{{ $t('config.pipewire_capture_framerate_variable') }}</option>
+      </select>
+      <div class="form-text">{{ $t('config.pipewire_capture_framerate_desc') }}</div>
+    </div>
+
     <!-- Encoder -->
     <div class="mb-3">
       <label for="encoder" class="form-label">{{ $t('config.encoder') }}</label>
