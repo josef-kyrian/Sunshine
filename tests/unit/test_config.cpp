@@ -136,6 +136,10 @@ protected:
   void SetUp() override {
     config::video.pipewire_capture_framerate = "auto";
     config::video.pipewire_buffer_type = "auto";
+    // The parser initializes apps.json if the configured file does not exist.
+    // Use a checked-in fixture so these tests do not depend on installed assets.
+    config::stream.file_apps = SUNSHINE_SOURCE_DIR "/src_assets/linux/assets/apps.json";
+    ASSERT_TRUE(std::filesystem::exists(config::stream.file_apps));
   }
 
   /**
