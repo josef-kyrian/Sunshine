@@ -1007,8 +1007,15 @@ namespace pipewire {
         img_egl->reset();
         pipewire.fill_img(img_egl);
 
-        // Check if we got valid data (either DMA-BUF fd or memory pointer), then filter duplicates
-        if ((img_egl->sd.fds[0] >= 0 || img_egl->data != nullptr) && !is_buffer_redundant(img_egl)) {
+        // Check if we got valid data (either DMA-BUF fd or memory pointer), then filter duplicates.
+        const bool frame_has_dmabuf = img_egl->sd.fds[0] >= 0;
+        const bool frame_has_data = frame_has_dmabuf || img_egl->data != nullptr;
+        if (frame_has_data && frame_has_dmabuf != use_dmabuf_converter) {
+          BOOST_LOG(error) << "[pipewire] Frame buffer type does not match the selected encoder conversion path."sv;
+          // An automatic stream can re-negotiate; an explicit buffer mode must not silently switch.
+          return buffer_offer.dmabuf && buffer_offer.memory ? platf::capture_e::reinit : platf::capture_e::error;
+        }
+        if (frame_has_data && !is_buffer_redundant(img_egl)) {
           // Update frame metadata
           update_metadata(img_egl, retries);
           return platf::capture_e::ok;
